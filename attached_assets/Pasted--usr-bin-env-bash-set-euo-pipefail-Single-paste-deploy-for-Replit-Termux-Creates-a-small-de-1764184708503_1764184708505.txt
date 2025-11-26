@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Single-paste deploy for Replit / Termux
+# Creates a small demo app (static dashboard + auth-protected KPI API) and starts it.
+PROJECT_DIR="${PROJECT_DIR:-/tmp/dataangel-demo}"
+PORT="${PORT:-3000}"
+DEMO_USER="${DEMO_USER:-demo}"
+DEMO_PASS="${DEMO_PASS:-StrongPass}"
+DEMO_RECOVERED="${DEMO_RECOVERED:-1250.50}"
+
+echo "Creating project at $PROJECT_DIR"
+rm -rf "$PROJECT_DIR"
+mkdir -p "$PROJECT_DIR/public" "$PROJECT_DIR/server"
+cd "$PROJECT_DIR"
+
+cat > public/index.html <<'HTML'
+<!doctype html>
+<html>
+<head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Data Sharing — Demo</title>
+<style>body{font-family:system-ui,Arial;margin:20px;background:#f7f9fc;color:#111} .card{background:#fff;padding:12px;border-radius:8px;max-width:800px}</style>
+</head><body>
+  <div class="card">
+    <h1>Data Sharing — Demo</h1>
+    <div id="kpis">Loading KPIs…</div>
+    <div style="margin-top:8px;color:#666;font-size:13px">Credentials: demo / StrongPass (change in env)</div>
+  </div>
+<script>
+async function load(){ try {
+  const r = await fetch('/api/dashboard/kpis'); if(!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  document.getElementById('kpis').innerHTML = (j.items||[]).map(it=>`<div><strong>${it.title}:</strong> ${it.value}</div>`).join('') + `<div style="margin-top:8px;color:#666">Last sync: ${j.lastSync||''}</div>`;
+} catch(e){ document.getElementById('kpis').innerText = 'API not reachable: ' + e } }
+load();
+</script>
+</body></html>
+HTML
+
+cat > server/index.js <<'NODE'
+const express = require('express');
+const path = require('path');
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+function basicAuth(req, res, next){
+  const user = process.env.DEMO_USER || 'demo';
+  const pass = process.env.DEMO_PASS || 'StrongPass';
+  const auth = req.headers['authorization'];
+  if(!auth) { res.set('WWW-Authenticate','Basic realm="Demo"'); return res.status(401).send('Auth required'); }
+  const m = auth.match(/^Basic (.+)$/);
+  if(!m) return res.status(401).send('Invalid auth');
+  const creds = Buffer.from(m[1], 'base64').toString('utf8').split(':');
+  if(creds[0] === user && creds[1] === pass) return next();
+  res.set('WWW-Authenticate','Basic realm="Demo"'); return res.status(403).send('Forbidden');
+}
+
+app.use(basicAuth);
+app.use(express.static(path.join(__dirname,'..','public')));
+
+app.get('/api/dashboard/kpis', (req, res) => {
+  const recovered = Number(process.env.DEMO_RECOVERED || 1250.50);
+  res.json({
+    items: [
+      { title: 'Datasets', value: 12 },
+      { title: 'Sharing agreements', value: 7 },
+      { title: 'Pending requests', value: 2 },
+      { title: 'Recovered (24h)', value: `$${recovered.toFixed(2)}`, hint: 'real-time' }
+    ],
+    recoveredLast24h: recovered,
+    owedAmount: 400,
+    currency: 'USD',
+    lastSync: new Date().toISOString()
+  });
+});
+
+// helper endpoints
+app.get('/api/shares', (req, res) => res.json([
+  { id:'s1', time:new Date().toISOString(), dataset:'customers', owner:'sales', recipient:'partner-A', extent:'email,name', purpose:'analytics', compensationStatus:'pending' }
+]));
+app.get('/api/ledger', (req, res) => res.json([]));
+app.get('/api/requests', (req, res) => res.json([]));
+
+app.listen(PORT, () => console.log(`Demo server listening on port ${PORT}`));
+NODE
+
+cat > package.json <<'PKG'
+{"name":"dataangel-demo","version":"1.0.0","main":"server/index.js","scripts":{"start":"node server/index.js"},"dependencies":{"express":"^4.18.2"}}
+PKG
+
+echo "Installing dependencies..."
+npm install --no-audit --no-fund >/dev/null 2>&1 || true
+
+# Export env vars (you can change these in Replit Secrets)
+export DEMO_USER="$DEMO_USER"
+export DEMO_PASS="$DEMO_PASS"
+export DEMO_RECOVERED="$DEMO_RECOVERED"
+export PORT="$PORT"
+
+echo "Starting server (background)..."
+nohup node server/index.js > server.log 2>&1 &
+echo $! > server.pid
+sleep 1
+if ps -p $(cat server.pid) >/dev/null 2>&1; then
+  echo "Server started (pid $(cat server.pid)). Logs: $PROJECT_DIR/server.log"
+else
+  echo "Server failed to start. tail server.log for errors"
+  tail -n 200 server.log || true
+  exit 1
+fi
+
+echo
+echo "On Replit: press Run or visit the Repl URL at the top of the page. Use credentials:"
+echo "  user: $DEMO_USER"
+echo "  pass: $DEMO_PASS"
+echo
+echo "To stop: kill \$(cat server.pid) && rm server.pid"
+echo "Project dir: $PROJECT_DIR"
